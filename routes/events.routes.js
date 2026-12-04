@@ -17,6 +17,16 @@ const deleteFileFromUrl = (url) => {
   });
 };
 
+// Reject gallery event dates strictly in the future (uses UTC+14 max timezone bound so "today" works worldwide)
+const isFutureEventDate = (dateStr) => {
+  if (!dateStr || typeof dateStr !== 'string') return false;
+  const match = dateStr.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return false;
+  const normalized = `${match[1]}-${match[2]}-${match[3]}`;
+  const maxAllowedDate = new Date(Date.now() + 14 * 60 * 60 * 1000).toISOString().split('T')[0];
+  return normalized > maxAllowedDate;
+};
+
 // @route   GET /api/events
 // @desc    Get all events (public)
 router.get('/', async (req, res) => {
@@ -34,6 +44,9 @@ router.get('/', async (req, res) => {
 router.post('/', protect, authorize('admin'), async (req, res) => {
   try {
     const { title, date, cover, photos } = req.body;
+    if (isFutureEventDate(date)) {
+      return res.status(400).json({ msg: 'Event date cannot be in the future' });
+    }
     const newEvent = new Event({ title, date, cover, photos });
     await newEvent.save();
     res.json(newEvent);
@@ -48,7 +61,10 @@ router.post('/', protect, authorize('admin'), async (req, res) => {
 router.put('/:id', protect, authorize('admin'), async (req, res) => {
   try {
     const { title, date, cover, photos } = req.body;
-    
+    if (isFutureEventDate(date)) {
+      return res.status(400).json({ msg: 'Event date cannot be in the future' });
+    }
+
     // Find existing event
     const existingEvent = await Event.findById(req.params.id);
     if (!existingEvent) {
@@ -58,7 +74,7 @@ router.put('/:id', protect, authorize('admin'), async (req, res) => {
     // Determine removed photos (old ones not in new list)
     const oldPhotos = existingEvent.photos;
     const removedPhotos = oldPhotos.filter(url => !photos.includes(url));
-    
+
     // Delete removed photo files
     removedPhotos.forEach(url => deleteFileFromUrl(url));
 
