@@ -618,27 +618,58 @@ router.get('/attendance/subject/:subjectId/percentage', protect, authorize('prof
       return res.status(403).json({ success: false, message: 'Not authorized for this subject' });
     }
 
-    // Total classes held for this subject (distinct dates)
-    const totalClassesAgg = await Attendance.aggregate([
-      { $match: { subject: new mongoose.Types.ObjectId(subjectId) } },
-      { $group: { _id: '$date' } },
-      { $count: 'total' }
-    ]);
-    const totalClasses = totalClassesAgg.length > 0 ? totalClassesAgg[0].total : 0;
+    const subjectObjectId = new mongoose.Types.ObjectId(subjectId);
 
-    if (totalClasses === 0) {
+    // Count distinct (date, timeSlot) lectures held per division for this subject
+    const sessionsByDivisionAgg = await Attendance.aggregate([
+      { $match: { subject: subjectObjectId } },
+      {
+        $group: {
+          _id: {
+            division: { $ifNull: ['$division', 'A'] },
+            date: '$date',
+            timeSlot: { $ifNull: ['$timeSlot', '09:00 - 10:00'] }
+          }
+        }
+      },
+      { $group: { _id: '$_id.division', total: { $sum: 1 } } }
+    ]);
+
+    if (sessionsByDivisionAgg.length === 0) {
       return res.json({ success: true, data: [] });
     }
 
-    // Count present days per student for this subject
+    const totalByDivision = new Map(
+      sessionsByDivisionAgg.map((row) => [row._id, row.total])
+    );
+
+    // Count present lectures per (student, division) so multi-lecture days score out of each division's sessions
     const presentAgg = await Attendance.aggregate([
-      { $match: { subject: new mongoose.Types.ObjectId(subjectId), status: 'present' } },
-      { $group: { _id: '$student', presentCount: { $sum: 1 } } }
+      { $match: { subject: subjectObjectId, status: 'present' } },
+      {
+        $group: {
+          _id: {
+            student: '$student',
+            division: { $ifNull: ['$division', 'A'] }
+          },
+          presentCount: { $sum: 1 }
+        }
+      }
     ]);
 
-    const result = presentAgg.map(item => ({
-      studentId: item._id.toString(),
-      percentage: Math.round((item.presentCount / totalClasses) * 100)
+    const studentMap = new Map();
+    presentAgg.forEach((item) => {
+      const sid = item._id.student.toString();
+      const divTotal = totalByDivision.get(item._id.division) || 0;
+      const entry = studentMap.get(sid) || { present: 0, total: 0 };
+      entry.present += item.presentCount;
+      entry.total += divTotal;
+      studentMap.set(sid, entry);
+    });
+
+    const result = Array.from(studentMap.entries()).map(([studentId, counts]) => ({
+      studentId,
+      percentage: counts.total > 0 ? Math.min(100, Math.round((counts.present / counts.total) * 100)) : 0
     }));
 
     res.json({ success: true, data: result });
@@ -699,46 +730,84 @@ router.get('/attendance/subject/:subjectId/range', protect, authorize('professor
     // Get all active students in the subject's department and semester (and optionally division)
     const students = await Student.find(studentQuery).select('name enrollmentNum email division');
 
-    const matchQuery = { subject: new mongoose.Types.ObjectId(subjectId), date: { $gte: fromDate, $lte: toDate } };
+    const subjectObjectId = new mongoose.Types.ObjectId(subjectId);
+    const matchQuery = { subject: subjectObjectId, date: { $gte: fromDate, $lte: toDate } };
     if (division && division !== 'All') {
       matchQuery.division = division;
     }
 
-    // Total distinct session dates in this range for this subject
-    const sessionDatesAgg = await Attendance.aggregate([
+    // Total distinct (date, timeSlot) lecture sessions in this range for this subject
+    const sessionSlotsAgg = await Attendance.aggregate([
       { $match: matchQuery },
-      { $group: { _id: '$date' } },
-      { $sort: { _id: 1 } }
+      {
+        $group: {
+          _id: {
+            date: '$date',
+            timeSlot: { $ifNull: ['$timeSlot', '09:00 - 10:00'] }
+          }
+        }
+      },
+      { $sort: { '_id.date': 1, '_id.timeSlot': 1 } }
     ]);
-    const totalSessions = sessionDatesAgg.length;
+    const totalSessions = sessionSlotsAgg.length;
 
     if (totalSessions === 0) {
       return res.json({ success: true, totalSessions: 0, data: [] });
     }
 
-    // Count present days per student in this range
+    // Also compute distinct lectures per division when division === 'All'
+    const sessionsByDivisionMap = new Map();
+    if (!division || division === 'All') {
+      const divSlotsAgg = await Attendance.aggregate([
+        { $match: matchQuery },
+        {
+          $group: {
+            _id: {
+              division: { $ifNull: ['$division', 'A'] },
+              date: '$date',
+              timeSlot: { $ifNull: ['$timeSlot', '09:00 - 10:00'] }
+            }
+          }
+        },
+        { $group: { _id: '$_id.division', total: { $sum: 1 } } }
+      ]);
+      divSlotsAgg.forEach((row) => {
+        sessionsByDivisionMap.set(row._id, row.total);
+      });
+    }
+
+    // Count present lectures per student in this range
+    const presentMatch = {
+      subject: subjectObjectId,
+      date: { $gte: fromDate, $lte: toDate },
+      status: 'present',
+      student: { $in: students.map(s => s._id) }
+    };
+    if (division && division !== 'All') {
+      presentMatch.division = division;
+    }
+
     const presentAgg = await Attendance.aggregate([
-      {
-        $match: {
-          subject: new mongoose.Types.ObjectId(subjectId),
-          date: { $gte: fromDate, $lte: toDate },
-          status: 'present',
-          student: { $in: students.map(s => s._id) }
-        }
-      },
+      { $match: presentMatch },
       { $group: { _id: '$student', presentCount: { $sum: 1 } } }
     ]);
 
     const presentMap = new Map();
     presentAgg.forEach(item => { presentMap.set(item._id.toString(), item.presentCount); });
 
-    const result = students.map(student => ({
-      _id: student._id,
-      name: student.name,
-      enrollmentNum: student.enrollmentNum,
-      presentCount: presentMap.get(student._id.toString()) || 0,
-      percentage: Math.round(((presentMap.get(student._id.toString()) || 0) / totalSessions) * 100)
-    }));
+    const result = students.map(student => {
+      const presentCount = presentMap.get(student._id.toString()) || 0;
+      const denom = (division && division !== 'All')
+        ? totalSessions
+        : (sessionsByDivisionMap.get(student.division || 'A') || totalSessions);
+      return {
+        _id: student._id,
+        name: student.name,
+        enrollmentNum: student.enrollmentNum,
+        presentCount,
+        percentage: denom > 0 ? Math.min(100, Math.round((presentCount / denom) * 100)) : 0
+      };
+    });
 
     res.json({ success: true, totalSessions, data: result });
   } catch (error) {

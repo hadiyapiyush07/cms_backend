@@ -128,6 +128,13 @@ router.get('/student/profile/:enrollmentNum', async (req, res) => {
 //   }
 // });
 
+const buildDivisionFilter = (division) => {
+  const div = division || 'A';
+  return div === 'A'
+    ? { $or: [{ division: 'A' }, { division: { $exists: false } }, { division: null }] }
+    : { division: div };
+};
+
 router.get('/student/attendance', protect, authorize('student'), async (req, res) => {
   try {
     const studentId = req.user._id;
@@ -138,6 +145,8 @@ router.get('/student/attendance', protect, authorize('student'), async (req, res
       return res.status(404).json({ success: false, message: 'Student not found' });
     }
 
+    const divisionFilter = buildDivisionFilter(student.division);
+
     // 1. Get all subjects for the student's current semester and department
     const subjects = await Subject.find({
       department: student.department._id,
@@ -147,52 +156,43 @@ router.get('/student/attendance', protect, authorize('student'), async (req, res
 
     const subjectIds = subjects.map(s => s._id);
 
-    // 2. Calculate attendance per subject (only these subjects)
+    // 2. Calculate attendance per subject using distinct (date, timeSlot) lectures in student's division
     const subjectStats = await Promise.all(subjects.map(async (subject) => {
-      // Distinct dates for this subject (sessions)
-      const totalSessions = await Attendance.distinct('date', {
-        subject: subject._id
-      }).then(dates => dates.length);
-      
+      const sessionSlotsAgg = await Attendance.aggregate([
+        { $match: { subject: subject._id, ...divisionFilter } },
+        {
+          $group: {
+            _id: {
+              date: '$date',
+              timeSlot: { $ifNull: ['$timeSlot', '09:00 - 10:00'] }
+            }
+          }
+        },
+        { $count: 'total' }
+      ]);
+      const totalSessions = sessionSlotsAgg.length > 0 ? sessionSlotsAgg[0].total : 0;
+
       const attended = await Attendance.countDocuments({
         subject: subject._id,
         student: studentId,
         status: 'present'
       });
-      
+
       return {
         _id: subject._id,
         subject: subject.name,
         code: subject.code,
         totalSessions,
         attended,
-        percentage: totalSessions === 0 ? 0 : (attended / totalSessions) * 100
+        percentage: totalSessions === 0 ? 0 : Math.min(100, (attended / totalSessions) * 100)
       };
     }));
 
-    // 3. Overall attendance – only for subjects in current semester
-    let totalSessionsAll = 0;
+    // 3. Overall attendance – consistent sum across current semester subjects
+    const totalSessionsAll = subjectStats.reduce((sum, s) => sum + s.totalSessions, 0);
     let attendedAll = 0;
 
     if (subjectIds.length > 0) {
-      // Count distinct (date, subject) pairs for current semester subjects
-      const allSessions = await Attendance.aggregate([
-        {
-          $match: {
-            student: studentId,
-            subject: { $in: subjectIds }
-          }
-        },
-        {
-          $group: {
-            _id: { date: '$date', subject: '$subject' }
-          }
-        },
-        { $count: 'total' }
-      ]);
-      totalSessionsAll = allSessions.length ? allSessions[0].total : 0;
-
-      // Count present records for current semester subjects
       attendedAll = await Attendance.countDocuments({
         student: studentId,
         subject: { $in: subjectIds },
@@ -200,7 +200,7 @@ router.get('/student/attendance', protect, authorize('student'), async (req, res
       });
     }
 
-    const overallPercentage = totalSessionsAll === 0 ? 0 : (attendedAll / totalSessionsAll) * 100;
+    const overallPercentage = totalSessionsAll === 0 ? 0 : Math.min(100, (attendedAll / totalSessionsAll) * 100);
 
     res.json({
       success: true,
@@ -219,31 +219,63 @@ router.get('/student/attendance', protect, authorize('student'), async (req, res
   }
 });
 
-// GET day-by-day attendance for a student in a specific subject
+// GET lecture-by-lecture attendance for a student in a specific subject
 router.get('/student/attendance/subject/:subjectId/detail', protect, authorize('student'), async (req, res) => {
   try {
     const studentId = req.user._id;
     const { subjectId } = req.params;
 
-    // Fetch all attendance records for this student in this subject, sorted by date
+    if (!mongoose.Types.ObjectId.isValid(subjectId)) {
+      return res.status(400).json({ success: false, message: 'Invalid subject ID' });
+    }
+
+    const student = await Student.findById(studentId).select('division');
+    const divisionFilter = buildDivisionFilter(student?.division);
+    const subjectObjectId = new mongoose.Types.ObjectId(subjectId);
+
+    // Fetch all attendance records for this student in this subject
     const records = await Attendance.find({
-      subject: subjectId,
+      subject: subjectObjectId,
       student: studentId,
-    }).select('date status').sort({ date: 1 });
+    }).select('date timeSlot status').sort({ date: 1, timeSlot: 1 });
 
-    // Also get all distinct dates that had a session (to include dates student was absent but session existed)
-    const allSessionDates = await Attendance.distinct('date', { subject: subjectId });
-    allSessionDates.sort();
+    // Also get all distinct (date, timeSlot) lectures held in student's division
+    const allSessionSlotsAgg = await Attendance.aggregate([
+      { $match: { subject: subjectObjectId, ...divisionFilter } },
+      {
+        $group: {
+          _id: {
+            date: '$date',
+            timeSlot: { $ifNull: ['$timeSlot', '09:00 - 10:00'] }
+          }
+        }
+      },
+      { $sort: { '_id.date': 1, '_id.timeSlot': 1 } }
+    ]);
 
-    // Build a map of student's records
-    const recordMap = new Map();
-    records.forEach(r => { recordMap.set(r.date, r.status); });
+    const slotMap = new Map();
+    allSessionSlotsAgg.forEach((slot) => {
+      const key = `${slot._id.date}__${slot._id.timeSlot}`;
+      slotMap.set(key, {
+        date: slot._id.date,
+        timeSlot: slot._id.timeSlot,
+        status: 'absent',
+      });
+    });
 
-    // Return one entry per session date
-    const detail = allSessionDates.map(date => ({
-      date,
-      status: recordMap.get(date) || 'absent',
-    }));
+    records.forEach((r) => {
+      const slot = r.timeSlot || '09:00 - 10:00';
+      const key = `${r.date}__${slot}`;
+      slotMap.set(key, {
+        date: r.date,
+        timeSlot: slot,
+        status: r.status,
+      });
+    });
+
+    const detail = Array.from(slotMap.values()).sort((a, b) => (
+      a.date.localeCompare(b.date) || a.timeSlot.localeCompare(b.timeSlot)
+    ));
 
     res.json({ success: true, data: detail });
   } catch (error) {

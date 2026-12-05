@@ -26,7 +26,20 @@ app.use(express.urlencoded({ extended: true }));
 
 // MongoDB Connection
 mongoose.connect(process.env.MONGO_URL || "mongodb://localhost:27017/campusflow")
-  .then(() => console.log(" MongoDB Connected Successfully"))
+  .then(async () => {
+    console.log(" MongoDB Connected Successfully");
+    try {
+      // Remove legacy single-lecture-per-day unique index so multiple timeSlots work per day
+      await Attendance.collection.dropIndex("date_1_subject_1_student_1").catch((err) => {
+        if (err?.code !== 27 && err?.codeName !== "IndexNotFound" && err?.codeName !== "NamespaceNotFound") {
+          console.warn("Could not drop legacy attendance index:", err.message);
+        }
+      });
+      await Attendance.syncIndexes();
+    } catch (indexErr) {
+      console.warn("Attendance index sync warning:", indexErr.message);
+    }
+  })
   .catch(err => console.log(" MongoDB Connection Error:", err));
 
 // ✅ Import models
@@ -37,6 +50,7 @@ require("./models/PasswordReset");
 require("./models/Department");  
 require('./models/Fee'); 
 require('./models/PaymentOrder');
+const Attendance = require("./models/Attendance");
 const Semester = require("./models/Semester");
 
 //  Import routes
