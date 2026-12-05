@@ -30,10 +30,10 @@ const studentLogin = async (req, res) => {
       });
     }
 
-    // Find student by enrollment number
-    // const student = await Student.findOne({ enrollmentNum: enrollmentId });
+    const normalizedEnrollmentId = String(enrollmentId).trim();
 
-    const student = await Student.findOne({ enrollmentNum: enrollmentId })
+    // Find student by enrollment number
+    const student = await Student.findOne({ enrollmentNum: normalizedEnrollmentId })
   .select("+password");
 
     if (!student) {
@@ -121,7 +121,7 @@ const professorLogin = async (req, res) => {
     }
 
     // Find professor by email
-    const professor = await Professor.findOne({ email: email.toLowerCase() })
+    const professor = await Professor.findOne({ email: String(email).trim().toLowerCase() })
       .select("+password");
 
     if (!professor) {
@@ -201,10 +201,11 @@ const adminLogin = async (req, res) => {
       return res.status(400).json({ success: false, message: "Please provide email and password" });
     }
 
-    console.log("🔍 Searching for admin with email:", email.toLowerCase());
+    const normalizedEmail = String(email).trim().toLowerCase();
+    console.log("🔍 Searching for admin with email:", normalizedEmail);
 
     // Find admin by email (explicitly select password)
-    const admin = await Admin.findOne({ email: email.toLowerCase() }).select("+password");
+    const admin = await Admin.findOne({ email: normalizedEmail }).select("+password");
     
     if (!admin) {
       console.log("❌ Admin NOT found in database");

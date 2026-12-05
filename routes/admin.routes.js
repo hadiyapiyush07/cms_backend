@@ -4,6 +4,7 @@ const Admin = require('../models/Admin');
 const Student = require('../models/Student');
 const Professor = require('../models/Professor'); // if needed
 const { protect, authorize, authorizeSuperAdmin } = require('../middleware/auth.middleware');
+const { hashPasswordIfNeeded } = require('../utils/passwordHash');
 
 // @desc    Get admin profile
 // @route   GET /api/admin/profile
@@ -100,6 +101,7 @@ router.get('/students', protect, authorize('admin'), async (req, res) => {
     }
 
     const students = await Student.find(query)
+      .select('-password')
       .populate('department', 'name code')
       .populate('semesterID', 'semesterName academicYear')
       .limit(limit * 1)
@@ -577,18 +579,31 @@ router.post('/students', protect, authorize('admin'), async (req, res) => {
 // @access  Private (Admin only)
 router.put('/students/:id', protect, authorize('admin'), async (req, res) => {
   try {
-    const updates = req.body;
+    const updates = { ...req.body };
+    delete updates._id;
+    delete updates.__v;
+    delete updates.createdAt;
+    delete updates.updatedAt;
 
-    // If password is empty or not provided, remove it from updates so it doesn't get overwritten
-    if (!updates.password || updates.password.trim() === '') {
+    // If password is empty or not provided, remove it from updates so it doesn't get overwritten.
+    // Otherwise hash explicitly because findByIdAndUpdate bypasses Mongoose pre('save') hooks.
+    if (!updates.password || String(updates.password).trim() === '') {
       delete updates.password;
+    } else {
+      const rawPassword = String(updates.password);
+      if (rawPassword.length < 6) {
+        return res.status(400).json({ success: false, message: 'Password must be at least 6 characters' });
+      }
+      updates.password = await hashPasswordIfNeeded(rawPassword);
     }
 
     const student = await Student.findByIdAndUpdate(
       req.params.id,
       updates,
       { new: true, runValidators: true }
-    ).populate('department semesterID');
+    )
+      .select('-password')
+      .populate('department semesterID');
 
     if (!student) {
       return res.status(404).json({ success: false, message: 'Student not found' });

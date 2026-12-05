@@ -3,6 +3,7 @@ const express = require("express");
 const router = express.Router();
 const Professor = require("../models/Professor");
 const mongoose = require("mongoose");
+const { hashPasswordIfNeeded } = require("../utils/passwordHash");
 
 // ===== ADDED FOR ATTENDANCE SYSTEM =====
 const { protect, authorize } = require("../middleware/auth.middleware");
@@ -227,9 +228,16 @@ router.put("/:id", async (req, res) => {
     if (joiningDate !== undefined) updateData.joiningDate = joiningDate;
     if (isActive !== undefined) updateData.isActive = isActive;
     
-    // Only update password if provided (not empty)
-    if (password && password.trim() !== '') {
-      updateData.password = password;
+    // Only update password if provided (not empty), and hash explicitly since findByIdAndUpdate skips pre('save')
+    if (password && String(password).trim() !== '') {
+      const rawPassword = String(password);
+      if (rawPassword.length < 6) {
+        return res.status(400).json({
+          success: false,
+          message: "Password must be at least 6 characters"
+        });
+      }
+      updateData.password = await hashPasswordIfNeeded(rawPassword);
     }
 
     // NEW LOGIC: Ensure subjects are assigned to only ONE professor
@@ -257,7 +265,7 @@ router.put("/:id", async (req, res) => {
       }
     }
     
-    console.log("Updating professor with data:", updateData);
+    console.log("Updating professor ID:", req.params.id);
     
     const professor = await Professor.findByIdAndUpdate(
       req.params.id,
