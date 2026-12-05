@@ -31,7 +31,7 @@ const isFutureEventDate = (dateStr) => {
 // @desc    Get all events (public)
 router.get('/', async (req, res) => {
   try {
-    const events = await Event.find().sort({ createdAt: -1 });
+    const events = await Event.find().sort({ createdAt: -1 }).lean();
     res.json(events);
   } catch (err) {
     console.error(err.message);

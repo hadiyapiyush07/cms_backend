@@ -36,6 +36,12 @@ mongoose.connect(process.env.MONGO_URL || "mongodb://localhost:27017/campusflow"
         }
       });
       await Attendance.syncIndexes();
+      await Promise.allSettled([
+        Student.createIndexes(),
+        Professor.createIndexes(),
+        Notification.createIndexes(),
+        Event.createIndexes(),
+      ]);
     } catch (indexErr) {
       console.warn("Attendance index sync warning:", indexErr.message);
     }
@@ -43,13 +49,15 @@ mongoose.connect(process.env.MONGO_URL || "mongodb://localhost:27017/campusflow"
   .catch(err => console.log(" MongoDB Connection Error:", err));
 
 // ✅ Import models
-require("./models/Student");
-require("./models/Professor");
+const Student = require("./models/Student");
+const Professor = require("./models/Professor");
 require("./models/Admin");     
 require("./models/PasswordReset");  
 require("./models/Department");  
 require('./models/Fee'); 
 require('./models/PaymentOrder');
+const Notification = require("./models/Notification");
+const Event = require("./models/Event");
 const Attendance = require("./models/Attendance");
 const Semester = require("./models/Semester");
 

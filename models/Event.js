@@ -7,4 +7,6 @@ const eventSchema = new mongoose.Schema({
   photos: [{ type: String }]             
 }, { timestamps: true });
 
+eventSchema.index({ createdAt: -1 });
+
 module.exports = mongoose.model('Event', eventSchema);

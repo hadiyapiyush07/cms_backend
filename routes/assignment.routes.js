@@ -80,18 +80,15 @@ router.post('/', protect, authorize('professor'), upload.array('attachments', 5)
       .populate('subject', 'name code department semester')
       .populate('createdBy', 'name email');
 
-    // Send email to students in this department and semester
+    // Send notification emails in background so API returns immediately
     try {
-      const { sendEmail } = require('../utils/email');
       const subject = populated.subject;
-      
       if (subject && subject.department && subject.semester) {
-        // Find active students matching the subject's department and semester
         const students = await Student.find({
           department: subject.department,
           semesterID: subject.semester,
           isActive: true
-        }).select('email name');
+        }).select('email').lean();
 
         if (students.length > 0) {
           const emails = students.map(s => s.email);
@@ -101,13 +98,16 @@ router.post('/', protect, authorize('professor'), upload.array('attachments', 5)
                              <p><strong>Due Date:</strong> ${new Date(dueDate).toDateString()}</p>
                              <p><strong>Description:</strong> ${description}</p>
                              <p>Please log in to your Campus Flow portal to view attachments and submit your work.</p>`;
-          
-          // Send bcc email to all students
-          await sendEmail(emails, emailSubject, emailHtml);
+          setImmediate(() => {
+            const { sendEmail } = require('../utils/email');
+            sendEmail(emails, emailSubject, emailHtml).catch((emailErr) => {
+              console.error('Failed to send assignment notification email:', emailErr.message);
+            });
+          });
         }
       }
     } catch (emailErr) {
-      console.error('Failed to send assignment notification email:', emailErr.message);
+      console.error('Failed to queue assignment notification email:', emailErr.message);
     }
 
     res.status(201).json({ success: true, data: populated, message: 'Assignment created successfully' });

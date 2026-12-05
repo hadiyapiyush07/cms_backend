@@ -266,5 +266,8 @@ studentSchema.methods.comparePassword = async function (candidate) {
   return await bcrypt.compare(candidate, this.password);
 };
 
+studentSchema.index({ department: 1, semesterID: 1, division: 1, isActive: 1 });
+studentSchema.index({ isActive: 1, createdAt: -1 });
+
 const Student = mongoose.model('Student', studentSchema);
 module.exports = Student;

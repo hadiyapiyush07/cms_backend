@@ -13,5 +13,7 @@ const attendanceSchema = new mongoose.Schema({
 
 // Unique index: one attendance per student per subject per date per timeSlot
 attendanceSchema.index({ date: 1, subject: 1, timeSlot: 1, student: 1 }, { unique: true });
+attendanceSchema.index({ subject: 1, division: 1, date: 1, timeSlot: 1 });
+attendanceSchema.index({ student: 1, subject: 1, status: 1 });
 
 module.exports = mongoose.model('Attendance', attendanceSchema);

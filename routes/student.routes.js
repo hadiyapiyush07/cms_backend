@@ -69,7 +69,7 @@ router.get('/student/profile/:enrollmentNum', async (req, res) => {
       success: false,
       message: error.message
     });
-  } `8`
+  }
 });
 
 // GET student attendance summary
@@ -139,7 +139,8 @@ router.get('/student/attendance', protect, authorize('student'), async (req, res
   try {
     const studentId = req.user._id;
     const student = await Student.findById(studentId)
-      .populate('department semesterID');
+      .select('department semesterID division')
+      .lean();
 
     if (!student) {
       return res.status(404).json({ success: false, message: 'Student not found' });
@@ -149,34 +150,50 @@ router.get('/student/attendance', protect, authorize('student'), async (req, res
 
     // 1. Get all subjects for the student's current semester and department
     const subjects = await Subject.find({
-      department: student.department._id,
-      semester: student.semesterID._id,
+      department: student.department,
+      semester: student.semesterID,
       isActive: true
-    }).select('name code');
+    }).select('name code').lean();
 
     const subjectIds = subjects.map(s => s._id);
 
-    // 2. Calculate attendance per subject using distinct (date, timeSlot) lectures in student's division
-    const subjectStats = await Promise.all(subjects.map(async (subject) => {
-      const sessionSlotsAgg = await Attendance.aggregate([
-        { $match: { subject: subject._id, ...divisionFilter } },
-        {
-          $group: {
-            _id: {
-              date: '$date',
-              timeSlot: { $ifNull: ['$timeSlot', '09:00 - 10:00'] }
-            }
-          }
-        },
-        { $count: 'total' }
-      ]);
-      const totalSessions = sessionSlotsAgg.length > 0 ? sessionSlotsAgg[0].total : 0;
+    // 2. Compute attendance across all subjects in 2 batched aggregations instead of 2N queries
+    const sessionCountMap = new Map();
+    const presentCountMap = new Map();
 
-      const attended = await Attendance.countDocuments({
-        subject: subject._id,
-        student: studentId,
-        status: 'present'
+    if (subjectIds.length > 0) {
+      const [sessionSlotsAgg, presentAgg] = await Promise.all([
+        Attendance.aggregate([
+          { $match: { subject: { $in: subjectIds }, ...divisionFilter } },
+          {
+            $group: {
+              _id: {
+                subject: '$subject',
+                date: '$date',
+                timeSlot: { $ifNull: ['$timeSlot', '09:00 - 10:00'] }
+              }
+            }
+          },
+          { $group: { _id: '$_id.subject', total: { $sum: 1 } } }
+        ]),
+        Attendance.aggregate([
+          { $match: { student: studentId, subject: { $in: subjectIds }, status: 'present' } },
+          { $group: { _id: '$subject', present: { $sum: 1 } } }
+        ])
+      ]);
+
+      sessionSlotsAgg.forEach((row) => {
+        sessionCountMap.set(row._id.toString(), row.total);
       });
+      presentAgg.forEach((row) => {
+        presentCountMap.set(row._id.toString(), row.present);
+      });
+    }
+
+    const subjectStats = subjects.map((subject) => {
+      const sid = subject._id.toString();
+      const totalSessions = sessionCountMap.get(sid) || 0;
+      const attended = presentCountMap.get(sid) || 0;
 
       return {
         _id: subject._id,
@@ -186,19 +203,11 @@ router.get('/student/attendance', protect, authorize('student'), async (req, res
         attended,
         percentage: totalSessions === 0 ? 0 : Math.min(100, (attended / totalSessions) * 100)
       };
-    }));
+    });
 
     // 3. Overall attendance – consistent sum across current semester subjects
     const totalSessionsAll = subjectStats.reduce((sum, s) => sum + s.totalSessions, 0);
-    let attendedAll = 0;
-
-    if (subjectIds.length > 0) {
-      attendedAll = await Attendance.countDocuments({
-        student: studentId,
-        subject: { $in: subjectIds },
-        status: 'present'
-      });
-    }
+    const attendedAll = subjectStats.reduce((sum, s) => sum + s.attended, 0);
 
     const overallPercentage = totalSessionsAll === 0 ? 0 : Math.min(100, (attendedAll / totalSessionsAll) * 100);
 

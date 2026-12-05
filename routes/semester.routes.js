@@ -6,7 +6,7 @@ const { protect, authorize } = require('../middleware/auth.middleware');
 // GET all semesters – accessible only by admin
 router.get('/', protect, authorize('admin'), async (req, res) => {
   try {
-    const semesters = await Semester.find().sort('academicYear semesterName');
+    const semesters = await Semester.find().sort('academicYear semesterName').lean();
     res.json({
       success: true,
       data: semesters,

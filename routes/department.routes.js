@@ -6,7 +6,7 @@ const { protect, authorize } = require('../middleware/auth.middleware');
 // GET all departments – accessible only by admin
 router.get('/', protect, authorize('admin'), async (req, res) => {
   try {
-    const departments = await Department.find().sort('name');
+    const departments = await Department.find().sort('name').lean();
     res.json({
       success: true,
       data: departments,

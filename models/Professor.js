@@ -131,4 +131,7 @@ professorSchema.statics.findActive = function() {
     .populate('coursesTaught', 'name code');
 };
 
+professorSchema.index({ department: 1, isActive: 1 });
+professorSchema.index({ coursesTaught: 1 });
+
 module.exports = mongoose.model('Professor', professorSchema);

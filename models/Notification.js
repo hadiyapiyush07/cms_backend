@@ -36,4 +36,6 @@ const notificationSchema = new mongoose.Schema({
   timestamps: true,
 });
 
+notificationSchema.index({ department: 1, isActive: 1, createdAt: -1 });
+
 module.exports = mongoose.model('Notification', notificationSchema);

@@ -1,4 +1,5 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const router = express.Router();
 const Admin = require('../models/Admin');
 const Student = require('../models/Student');
@@ -106,7 +107,8 @@ router.get('/students', protect, authorize('admin'), async (req, res) => {
       .populate('semesterID', 'semesterName academicYear')
       .limit(limit * 1)
       .skip((page - 1) * limit)
-      .sort('-createdAt');
+      .sort('-createdAt')
+      .lean();
 
     const total = await Student.countDocuments(query);
 
@@ -639,7 +641,11 @@ router.delete('/students/:id', protect, authorize('admin'), async (req, res) => 
 // @access  Private (SuperAdmin only)
 router.get('/admins', protect, authorizeSuperAdmin, async (req, res) => {
   try {
-    const admins = await Admin.find().populate('department', 'name code').select('-password');
+    const admins = await Admin.find()
+      .populate('department', 'name code')
+      .select('-password')
+      .sort({ createdAt: -1 })
+      .lean();
     res.json({ success: true, data: admins });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -652,22 +658,118 @@ router.get('/admins', protect, authorizeSuperAdmin, async (req, res) => {
 router.post('/admins', protect, authorizeSuperAdmin, async (req, res) => {
   try {
     const { firstName, lastName, email, password, phone, role, department } = req.body;
-    
-    const existingAdmin = await Admin.findOne({ email });
+    const normalizedEmail = String(email || '').trim().toLowerCase();
+    if (!firstName?.trim() || !lastName?.trim() || !normalizedEmail || !password) {
+      return res.status(400).json({ success: false, message: 'First name, last name, email, and password are required' });
+    }
+    if (String(password).length < 8) {
+      return res.status(400).json({ success: false, message: 'Password must be at least 8 characters' });
+    }
+
+    const existingAdmin = await Admin.findOne({ email: normalizedEmail });
     if (existingAdmin) return res.status(400).json({ success: false, message: 'Admin email already exists' });
 
+    const finalRole = role === 'SuperAdmin' ? 'SuperAdmin' : 'DepartmentAdmin';
+    if (finalRole === 'DepartmentAdmin' && !department) {
+      return res.status(400).json({ success: false, message: 'Department is required for Department Admin' });
+    }
+
     const newAdmin = await Admin.create({
-      firstName,
-      lastName,
-      email,
+      firstName: firstName.trim(),
+      lastName: lastName.trim(),
+      email: normalizedEmail,
       password,
-      phone,
-      role: role || 'DepartmentAdmin',
-      department: department || null
+      phone: phone ? String(phone).trim() : '',
+      role: finalRole,
+      department: finalRole === 'SuperAdmin' ? null : department
     });
 
-    res.json({ success: true, message: 'Admin created successfully', data: newAdmin });
+    const sanitizedAdmin = await Admin.findById(newAdmin._id)
+      .populate('department', 'name code')
+      .select('-password')
+      .lean();
+
+    res.json({ success: true, message: 'Admin created successfully', data: sanitizedAdmin });
   } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// @desc    Update an admin (details, role, department, status, or reset password)
+// @route   PUT /api/admin/admins/:id
+// @access  Private (SuperAdmin only)
+router.put('/admins/:id', protect, authorizeSuperAdmin, async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ success: false, message: 'Invalid admin ID' });
+    }
+
+    const existingAdmin = await Admin.findById(id);
+    if (!existingAdmin) {
+      return res.status(404).json({ success: false, message: 'Admin not found' });
+    }
+
+    const { firstName, lastName, email, password, phone, role, department, isActive } = req.body;
+    const isSelf = id === req.user._id.toString();
+
+    if (isSelf && role && role !== 'SuperAdmin') {
+      return res.status(400).json({ success: false, message: 'You cannot demote your own SuperAdmin account' });
+    }
+    if (isSelf && isActive === false) {
+      return res.status(400).json({ success: false, message: 'You cannot deactivate your own account' });
+    }
+
+    const updates = {};
+    if (firstName !== undefined) updates.firstName = String(firstName).trim();
+    if (lastName !== undefined) updates.lastName = String(lastName).trim();
+    if (phone !== undefined) updates.phone = String(phone).trim();
+    if (isActive !== undefined) updates.isActive = Boolean(isActive);
+
+    if (email !== undefined) {
+      const normalizedEmail = String(email).trim().toLowerCase();
+      if (!normalizedEmail) {
+        return res.status(400).json({ success: false, message: 'Email is required' });
+      }
+      const duplicate = await Admin.findOne({ email: normalizedEmail, _id: { $ne: id } }).select('_id').lean();
+      if (duplicate) {
+        return res.status(400).json({ success: false, message: 'Another admin with this email already exists' });
+      }
+      updates.email = normalizedEmail;
+    }
+
+    const nextRole = role || existingAdmin.role;
+    updates.role = nextRole;
+    if (nextRole === 'SuperAdmin') {
+      updates.department = null;
+    } else {
+      const nextDept = department !== undefined ? department : existingAdmin.department;
+      if (!nextDept) {
+        return res.status(400).json({ success: false, message: 'Department is required for Department Admin' });
+      }
+      updates.department = nextDept;
+    }
+
+    if (password && String(password).trim() !== '') {
+      const rawPassword = String(password);
+      if (rawPassword.length < 8) {
+        return res.status(400).json({ success: false, message: 'Password must be at least 8 characters' });
+      }
+      updates.password = await hashPasswordIfNeeded(rawPassword);
+    }
+
+    const updatedAdmin = await Admin.findByIdAndUpdate(
+      id,
+      updates,
+      { new: true, runValidators: true }
+    )
+      .populate('department', 'name code')
+      .select('-password')
+      .lean();
+
+    res.json({ success: true, message: 'Admin updated successfully', data: updatedAdmin });
+  } catch (error) {
+    console.error('Error updating admin:', error);
     res.status(500).json({ success: false, message: error.message });
   }
 });

@@ -29,9 +29,9 @@ const protect = async (req, res, next) => {
     // Find user based on role from decoded token
     let user;
     if (decoded.role === "student") {
-      user = await Student.findById(decoded.id);
+      user = await Student.findById(decoded.id).select("-password");
     } else if (decoded.role === "professor") {
-      user = await Professor.findById(decoded.id);
+      user = await Professor.findById(decoded.id).select("-password");
     } else if (decoded.role === "admin") {
       user = await Admin.findById(decoded.id).select("-password");
     }

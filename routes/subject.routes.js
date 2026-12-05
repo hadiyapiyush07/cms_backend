@@ -1,4 +1,5 @@
 const express = require("express");
+const mongoose = require("mongoose");
 const router = express.Router();
 const Subject = require("../models/Subject");
 const Semester = require("../models/Semester");
@@ -25,9 +26,9 @@ router.get("/", protect, async (req, res) => {
     }
 
     const deptIdString = department.toString();
-    let filter = {
-      $expr: { $eq: [{ $toString: "$department" }, deptIdString] }
-    };
+    let filter = mongoose.Types.ObjectId.isValid(deptIdString)
+      ? { department: deptIdString }
+      : { $expr: { $eq: [{ $toString: "$department" }, deptIdString] } };
 
     if (semester) {
       const semNum = parseInt(semester);
