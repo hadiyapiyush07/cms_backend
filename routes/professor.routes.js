@@ -380,8 +380,10 @@ router.post('/attendance/mark', protect, authorize('professor'), async (req, res
     }
     
     // Strict Date Validation: Only allow TODAY
-    const todayStr = new Date().toISOString().split('T')[0];
-    if (date !== todayStr) {
+    const now = new Date();
+    const utcTodayStr = now.toISOString().split('T')[0];
+    const istTodayStr = new Date(now.getTime() + 5.5 * 60 * 60 * 1000).toISOString().split('T')[0];
+    if (date !== istTodayStr && date !== utcTodayStr) {
       return res.status(400).json({ success: false, message: 'Attendance can only be marked for today.' });
     }
     
