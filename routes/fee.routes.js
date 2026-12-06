@@ -199,7 +199,7 @@ router.post('/verify-payment', protect, authorize('student'), async (req, res) =
 
 
 
-// ADMIN – GET ALL STUDENTS WITH PER-SEMESTER PAYMENT STATUS (paginated)
+// ADMIN – GET ALL STUDENTS WITH PER-SEMESTER PAYMENT STATUS (DB-sorted & paginated)
 router.get('/admin/semester-wise', protect, authorize('admin'), async (req, res) => {
   try {
     const { department, semester, search, page = 1, limit = 10 } = req.query;
@@ -209,17 +209,36 @@ router.get('/admin/semester-wise', protect, authorize('admin'), async (req, res)
     if (semester && semester !== 'all') studentQuery.semesterID = semester;
     if (search) studentQuery.enrollmentNum = { $regex: search, $options: 'i' };
 
-    const students = await Student.find(studentQuery)
-      .populate('department', 'name code')
-      .populate('semesterID', 'semesterName')
-      .select('_id name enrollmentNum email department semesterID');
+    const pageNum = Math.max(1, parseInt(page, 10) || 1);
+    const limitNum = Math.max(1, parseInt(limit, 10) || 10);
+    const skip = (pageNum - 1) * limitNum;
 
-    if (students.length === 0) {
-      return res.json({ success: true, data: [], total: 0, page: parseInt(page), pages: 0 });
+    const [total, students] = await Promise.all([
+      Student.countDocuments(studentQuery),
+      Student.find(studentQuery)
+        .sort({ enrollmentNum: 1, _id: 1 })
+        .skip(skip)
+        .limit(limitNum)
+        .populate('department', 'name code')
+        .populate('semesterID', 'semesterName')
+        .select('_id name enrollmentNum email department semesterID')
+        .lean(),
+    ]);
+
+    if (total === 0 || students.length === 0) {
+      return res.json({
+        success: true,
+        data: [],
+        total,
+        page: pageNum,
+        pages: Math.ceil(total / limitNum),
+      });
     }
 
     const studentIds = students.map(s => s._id);
-    const fees = await Fee.find({ student: { $in: studentIds } }).lean();
+    const fees = await Fee.find({ student: { $in: studentIds } })
+      .select('student semester paid amount receipt paidAt')
+      .lean();
 
     const feesByStudent = new Map();
     fees.forEach(fee => {
@@ -228,12 +247,11 @@ router.get('/admin/semester-wise', protect, authorize('admin'), async (req, res)
       feesByStudent.get(sid).push(fee);
     });
 
-    const results = [];
-    for (const student of students) {
+    const results = students.map((student) => {
       let currentSemNumber = 1;
       if (student.semesterID && student.semesterID.semesterName) {
         const match = student.semesterID.semesterName.match(/\d+/);
-        if (match) currentSemNumber = parseInt(match[0]);
+        if (match) currentSemNumber = parseInt(match[0], 10);
       }
       const totalSemesters = Math.min(currentSemNumber, 6);
 
@@ -263,23 +281,18 @@ router.get('/admin/semester-wise', protect, authorize('admin'), async (req, res)
         });
       }
 
-      results.push({
+      return {
         _id: student._id,
         enrollmentNum: student.enrollmentNum,
         name: student.name,
         department: student.department,
         currentSemesterName: student.semesterID?.semesterName || 'N/A',
         semesters: semestersData,
-      });
-    }
+      };
+    });
 
-    const pageNum = parseInt(page);
-    const limitNum = parseInt(limit);
-    const total = results.length;
     const pages = Math.ceil(total / limitNum);
-    const paginatedResults = results.slice((pageNum - 1) * limitNum, pageNum * limitNum);
-
-    res.json({ success: true, data: paginatedResults, total, page: pageNum, pages });
+    res.json({ success: true, data: results, total, page: pageNum, pages });
   } catch (error) {
     console.error('Admin semester-wise error:', error);
     res.status(500).json({ success: false, message: error.message });
@@ -300,7 +313,8 @@ router.get('/admin/summary', protect, authorize('admin'), async (req, res) => {
 
     const students = await Student.find(studentQuery)
       .populate('semesterID', 'semesterName')
-      .select('_id semesterID');
+      .select('_id semesterID')
+      .lean();
 
     if (students.length === 0) {
       return res.json({
@@ -327,7 +341,9 @@ router.get('/admin/summary', protect, authorize('admin'), async (req, res) => {
       semNumberMap.set(s._id.toString(), n);
     });
 
-    const fees = await Fee.find({ student: { $in: studentIds } }).lean();
+    const fees = await Fee.find({ student: { $in: studentIds } })
+      .select('student semester paid amount')
+      .lean();
 
     const feesByStudent = new Map();
     fees.forEach(fee => {
